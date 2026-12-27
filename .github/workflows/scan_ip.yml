@@ -1,0 +1,180 @@
+name: Scan Cloudflare Clean IP
+
+on:
+  schedule:
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Clone Cloudflare-Clean-IP-Scanner
+        run: |
+          git clone --depth 1 https://github.com/bia-pain-bache/Cloudflare-Clean-IP-Scanner scanner
+          ls -la scanner
+
+      - name: Scan Cloudflare IPs, check ms, and update KV
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures
+          import ipaddress
+          import json
+          import os
+          import re
+          import socket
+          import time
+          import urllib.request
+
+          FALLBACK_CIDRS = [
+              "173.245.48.0/20",
+              "103.21.244.0/22",
+              "103.22.200.0/22",
+              "103.31.4.0/22",
+              "141.101.64.0/18",
+              "108.162.192.0/18",
+              "190.93.240.0/20",
+              "188.114.96.0/20",
+              "197.234.240.0/22",
+              "198.41.128.0/17",
+              "162.158.0.0/15",
+              "104.16.0.0/13",
+              "104.24.0.0/14",
+              "172.64.0.0/13",
+              "131.0.72.0/22",
+          ]
+
+          def fetch_cidrs():
+              try:
+                  req = urllib.request.Request(
+                      "https://www.cloudflare.com/ips-v4",
+                      headers={"User-Agent": "Mozilla/5.0"},
+                  )
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      lines = [
+                          line.strip()
+                          for line in resp.read().decode("utf-8", errors="ignore").splitlines()
+                          if line.strip()
+                      ]
+                      if lines:
+                          return lines
+              except Exception:
+                  pass
+              return FALLBACK_CIDRS
+
+          def collect_scanner_ips():
+              found = []
+              ip_re = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+              for root, _, files in os.walk("scanner"):
+                  for fn in files:
+                      if fn.endswith((".txt", ".csv", ".json", ".log")):
+                          path = os.path.join(root, fn)
+                          try:
+                              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                                  for m in ip_re.findall(f.read()):
+                                      try:
+                                          ip_obj = ipaddress.ip_address(m)
+                                          if ip_obj.version == 4 and not ip_obj.is_private:
+                                              found.append(m)
+                                      except ValueError:
+                                          pass
+                          except OSError:
+                              pass
+              return list(dict.fromkeys(found))
+
+          def sample_cidr_ips(cidrs, per_net=16, max_total=400):
+              ips = []
+              for cidr in cidrs:
+                  try:
+                      net = ipaddress.ip_network(cidr, strict=False)
+                  except ValueError:
+                      continue
+                  hosts = list(net.hosts())
+                  if not hosts:
+                      continue
+                  step = max(1, len(hosts) // per_net)
+                  for i in range(0, len(hosts), step):
+                      ips.append(str(hosts[i]))
+                      if len(ips) >= max_total:
+                          return ips
+              return ips
+
+          def check_ip(ip):
+              t0 = time.perf_counter()
+              try:
+                  with socket.create_connection((ip, 443), timeout=1.8) as sock:
+                      sock.settimeout(1.8)
+                      ms = round((time.perf_counter() - t0) * 1000)
+                      return (ip, ms)
+              except OSError:
+                  return None
+
+          cidrs = fetch_cidrs()
+          candidates = collect_scanner_ips()
+          for ip in sample_cidr_ips(cidrs, per_net=16, max_total=400):
+              if ip not in candidates:
+                  candidates.append(ip)
+          candidates = candidates[:450]
+
+          results = []
+          with concurrent.futures.ThreadPoolExecutor(max_workers=64) as pool:
+              for res in pool.map(check_ip, candidates):
+                  if res is not None:
+                      results.append(res)
+
+          results.sort(key=lambda x: x[1])
+          top_ips = [ip for ip, _ in results[:10]]
+          if not top_ips:
+              top_ips = ["104.16.132.229", "104.16.133.229", "172.67.1.1", "104.21.48.1", "162.159.135.42"]
+
+          profiles = [
+              ("de", "Germany", "🇩🇪", "vless", "/vless"),
+              ("nl", "Netherlands", "🇳🇱", "vmess", "/vmess"),
+              ("us", "USA", "🇺🇸", "trojan", "/trojan"),
+              ("sg", "Singapore", "🇸🇬", "ss", "/ss"),
+              ("fi", "Finland", "🇫🇮", "vless", "/fi"),
+          ]
+
+          result_map = dict(results)
+          nodes = []
+          for idx, (node_id, country, flag, proto, path) in enumerate(profiles):
+              ip = top_ips[idx % len(top_ips)]
+              nodes.append({
+                  "id": node_id,
+                  "country": country,
+                  "flag": flag,
+                  "proto": proto,
+                  "ip": ip,
+                  "path": path,
+                  "enabled": True,
+                  "ms": result_map.get(ip),
+              })
+
+          payload = json.dumps(nodes, ensure_ascii=False).encode("utf-8")
+          url = (
+              f"https://api.cloudflare.com/client/v4/accounts/"
+              f"{os.environ['CF_ACCOUNT_ID']}/storage/kv/namespaces/"
+              f"{os.environ['CF_KV_NAMESPACE_ID']}/values/cfg:nodes"
+          )
+          req = urllib.request.Request(url, data=payload, method="PUT")
+          req.add_header("Authorization", f"Bearer {os.environ['CF_API_TOKEN']}")
+          req.add_header("Content-Type", "application/json")
+
+          with urllib.request.urlopen(req, timeout=25) as resp:
+              body = resp.read().decode("utf-8", errors="replace")
+              print(f"Checked: {len(candidates)}, Alive: {len(results)}")
+              print("Top IPs:", results[:5])
+              print("KV PUT status:", resp.status)
+              print("KV PUT response:", body[:300])
+          PY
