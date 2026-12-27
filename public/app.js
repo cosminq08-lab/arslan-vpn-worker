@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'arslan_panel_jwt';
+const WORKER_DOMAIN = 'arslan-vpn-worker.csecurity880.workers.dev';
 let STATE = { users: [], nodes: [] };
 
 function toast(msg) {
@@ -67,53 +68,62 @@ function b64Utf8(str) {
 }
 
 function buildLinks(user) {
-  const host = location.hostname;
   return STATE.nodes.filter((n) => n.enabled !== false).map((n) => {
-    const sni = n.domain || host;
-    const addr = n.ip || sni;
+    const ip = (n.ip || '').trim() || WORKER_DOMAIN;
+    const path = (n.path || '/').trim();
     const tag = encodeURIComponent(`Arslan SERVERS | ${n.flag} ${n.country}${n.ms ? ` (${n.ms}ms)` : ''}`);
-    const pathEnc = encodeURIComponent(n.path || '/');
+    const pathEnc = encodeURIComponent(path);
     let uri = '';
+
     if (n.proto === 'vmess') {
       uri = 'vmess://' + b64Utf8(JSON.stringify({
-        v: '2', ps: `Arslan SERVERS | ${n.flag} ${n.country}`, add: addr, port: '443',
-        id: user.uuid, aid: '0', scy: 'auto', net: 'ws', type: 'none', host: sni, path: n.path || '/vmess', tls: 'tls', sni
+        v: '2',
+        ps: `Arslan SERVERS | ${n.flag} ${n.country}`,
+        add: ip,
+        port: '443',
+        id: user.uuid,
+        aid: '0',
+        scy: 'auto',
+        net: 'ws',
+        type: 'none',
+        host: WORKER_DOMAIN,
+        path,
+        tls: 'tls',
+        sni: WORKER_DOMAIN
       }));
     } else if (n.proto === 'trojan') {
-      uri = `trojan://${user.uuid}@${addr}:443?security=tls&type=ws&sni=${sni}&host=${sni}&fp=chrome&path=${pathEnc}#${tag}`;
+      uri = `trojan://${user.uuid}@${ip}:443?security=tls&type=ws&host=${WORKER_DOMAIN}&sni=${WORKER_DOMAIN}&path=${pathEnc}#${tag}`;
     } else if (n.proto === 'ss') {
-      uri = `ss://${b64Utf8(`aes-128-gcm:${user.uuid}`)}@${addr}:443#${tag}`;
+      uri = `ss://${b64Utf8(`aes-128-gcm:${user.uuid}`)}@${ip}:443#${tag}`;
     } else {
-      uri = `vless://${user.uuid}@${addr}:443?encryption=none&security=tls&type=ws&sni=${sni}&host=${sni}&fp=chrome&path=${pathEnc}#${tag}`;
+      uri = `vless://${user.uuid}@${ip}:443?encryption=none&security=tls&type=ws&host=${WORKER_DOMAIN}&sni=${WORKER_DOMAIN}&path=${pathEnc}#${tag}`;
     }
-    return { ...n, uri };
+
+    return { ...n, ip, path, uri };
   });
 }
 
 async function measureNode(idx) {
   const node = STATE.nodes[idx];
   if (!node) return;
-  const target = node.domain ? `https://${node.domain}/cdn-cgi/trace` : `${location.origin}/?ping=${Date.now()}`;
   const t0 = performance.now();
   try {
-    await fetch(target, { mode: 'no-cors', cache: 'no-store' });
+    await fetch(`${location.origin}/?ping=${Date.now()}`, { cache: 'no-store' });
     node.ms = Math.max(8, Math.round(performance.now() - t0));
   } catch {
-    const t1 = performance.now();
-    await fetch(`${location.origin}/?ping=${Date.now()}`, { cache: 'no-store' }).catch(() => {});
-    node.ms = Math.max(15, Math.round(performance.now() - t1));
+    node.ms = null;
   }
 }
 
 async function scanAllNodes() {
-  toast('Clean IP & ms ölçülýär...');
+  toast('ms ölçülýär...');
   for (let i = 0; i < STATE.nodes.length; i++) {
     await measureNode(i);
   }
   await saveCleanNodes(true);
   renderNodes();
   renderUsers();
-  toast('MS täzelendi we KV-de saklandy');
+  toast('ms täzelendi');
 }
 
 function renderNodes() {
@@ -121,14 +131,13 @@ function renderNodes() {
   el.innerHTML = STATE.nodes.map((n, i) => `
     <div class="node-card">
       <div class="user-head">
-        <strong>${n.flag} ${escapeHtml(n.country)} (${n.proto.toUpperCase()})</strong>
+        <strong>${n.flag} ${escapeHtml(n.country)} · ${n.proto.toUpperCase()}</strong>
         <span class="ms-tag">${n.ms ? `${n.ms} ms` : '-- ms'}</span>
       </div>
-      <input value="${escapeAttr(n.ip || '')}" placeholder="Clean IP" onchange="STATE.nodes[${i}].ip=this.value" />
-      <input value="${escapeAttr(n.domain || '')}" placeholder="Clean SNI / Domain" onchange="STATE.nodes[${i}].domain=this.value" />
-      <input value="${escapeAttr(n.dns || '')}" placeholder="DNS (DoH)" onchange="STATE.nodes[${i}].dns=this.value" />
+      <input value="${escapeAttr(n.ip || '')}" placeholder="Cloudflare Clean IP" onchange="STATE.nodes[${i}].ip=this.value" />
+      <input value="${escapeAttr(n.path || '/')}" placeholder="WS Path (mysal: /vless)" onchange="STATE.nodes[${i}].path=this.value" />
       <div class="btn-row">
-        <button class="ghost sm" onclick="measureNode(${i}).then(()=>{renderNodes();renderUsers();})">ms Barla</button>
+        <button class="ghost sm" onclick="measureNode(${i}).then(()=>{renderNodes();renderUsers();})">ms</button>
         <button class="secondary sm" onclick="STATE.nodes[${i}].enabled=!STATE.nodes[${i}].enabled;renderNodes();">${n.enabled !== false ? 'Öçür' : 'Aç'}</button>
       </div>
     </div>
@@ -137,7 +146,7 @@ function renderNodes() {
 
 async function saveCleanNodes(silent = false) {
   await api('/api/nodes', { method: 'POST', body: JSON.stringify({ nodes: STATE.nodes }) });
-  if (!silent) toast('Clean IP & DNS sanawy saklandy');
+  if (!silent) toast('Clean IP sanawy saklandy');
 }
 
 function renderUsers() {
@@ -170,9 +179,20 @@ function renderUsers() {
     const links = buildLinks(u);
     const jsonObj = JSON.stringify({
       title: 'Arslan SERVERS',
+      domain: WORKER_DOMAIN,
       active: Boolean(u.active),
-      dns: STATE.nodes.map((n) => n.dns).filter(Boolean),
-      servers: links.map((l) => ({ country: l.country, proto: l.proto, ip: l.ip, domain: l.domain, ms: l.ms, uri: l.uri }))
+      servers: links.map((l) => ({
+        country: l.country,
+        proto: l.proto,
+        address: l.ip,
+        network: 'ws',
+        host: WORKER_DOMAIN,
+        security: 'tls',
+        sni: WORKER_DOMAIN,
+        path: l.path,
+        ms: l.ms,
+        uri: l.uri
+      }))
     }, null, 2);
 
     return `
@@ -180,24 +200,24 @@ function renderUsers() {
         <div class="user-head">
           <div>
             <strong>${escapeHtml(u.name)}</strong>
-            <div class="muted" style="margin:2px 0 0">Möhleti: ${new Date(u.expires_at * 1000).toLocaleDateString()}</div>
+            <div class="muted tight">Möhleti: ${new Date(u.expires_at * 1000).toLocaleDateString()}</div>
           </div>
           <span class="pill ${pillClass}">${statusText}</span>
         </div>
 
         <div>
-          <div class="muted" style="margin:0 0 6px">Trafik: ${u.used_gb} / ${u.limit_gb} GB (${pct}%)</div>
+          <div class="muted tight mb-6">Trafik: ${u.used_gb} / ${u.limit_gb} GB (${pct}%)</div>
           <div class="bar"><span style="width:${pct}%"></span></div>
         </div>
 
         <div class="link-box">${subUrl}</div>
 
         <div class="btn-row">
-          <button class="sm" onclick="copyText('${subUrl}', 'Sub link kopyalandy')">Sub Kopyala</button>
+          <button class="sm" onclick="copyText('${subUrl}', 'Sub link kopyalandy')">Sub</button>
           <button class="secondary sm" data-json="${encodeURIComponent(jsonObj)}" onclick="copyText(decodeURIComponent(this.dataset.json), 'JSON kopyalandy')">JSON</button>
           <button class="ghost sm" onclick="openQr('Sub — ${escapeAttr(u.name)}', '${subUrl}')">QR</button>
-          <button class="secondary sm" onclick="setUserState('${u.token}', true)">Işjeň et</button>
-          <button class="ghost sm" onclick="setUserState('${u.token}', false)">Öçür</button>
+          <button class="secondary sm" onclick="setUserState('${u.token}', true)">Işjeň</button>
+          <button class="ghost sm" onclick="setUserState('${u.token}', false)">Öçük</button>
           <button class="secondary sm" onclick="addGb('${u.token}', 10)">+10 GB</button>
           <button class="danger sm" onclick="deleteUser('${u.token}')">Poz</button>
         </div>
@@ -205,16 +225,16 @@ function renderUsers() {
         <div class="proto-list">
           ${links.map((l) => `
             <div class="proto-row">
-              <div class="proto-meta"><strong>${l.flag} ${l.country}</strong> · ${l.proto.toUpperCase()}</div>
+              <div class="proto-meta"><strong>${l.flag} ${l.country}</strong> · ${l.proto.toUpperCase()} · ${l.ip}</div>
               <span class="ms-tag">${l.ms ? `${l.ms} ms` : '-- ms'}</span>
-              <div class="btn-row" style="gap:4px">
+              <div class="btn-row tight-gap">
                 <button class="secondary sm" data-uri="${encodeURIComponent(l.uri)}" onclick="copyText(decodeURIComponent(this.dataset.uri), '${l.proto.toUpperCase()} kopyalandy')">Kopyala</button>
                 <button class="ghost sm" data-uri="${encodeURIComponent(l.uri)}" onclick="openQr('${l.country} (${l.proto.toUpperCase()})', decodeURIComponent(this.dataset.uri))">QR</button>
               </div>
             </div>
           `).join('')}
         </div>
-        <div class="muted" style="margin:0">JSON URL: <code>${jsonUrl}</code></div>
+        <div class="muted tight">JSON: <code>${jsonUrl}</code></div>
       </article>
     `;
   }).join('');
