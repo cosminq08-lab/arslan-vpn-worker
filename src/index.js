@@ -1,14 +1,15 @@
 const ADMIN_USER = 'arslan';
 const ADMIN_PASS = 'atabayew';
+const WORKER_DOMAIN = 'arslan-vpn-worker.csecurity880.workers.dev';
 const MAX_ATTEMPTS = 3;
 const BAN_SECONDS = 30;
 
-const DEFAULT_CLEAN_DOMAINS = [
-  { id: 'de', country: 'Germany', flag: '🇩🇪', proto: 'vless', ip: '104.16.132.229', domain: 'cdn.cloudflare.net', dns: 'https://1.1.1.1/dns-query', path: '/vless?ed=2048', enabled: true, ms: null },
-  { id: 'nl', country: 'Netherlands', flag: '🇳🇱', proto: 'vmess', ip: '104.16.133.229', domain: 'www.speedtest.net', dns: 'https://1.0.0.1/dns-query', path: '/vmess?ed=2048', enabled: true, ms: null },
-  { id: 'us', country: 'USA', flag: '🇺🇸', proto: 'trojan', ip: '172.67.1.1', domain: 'www.cloudflare.com', dns: 'https://8.8.8.8/dns-query', path: '/trojan?ed=2048', enabled: true, ms: null },
-  { id: 'sg', country: 'Singapore', flag: '🇸🇬', proto: 'ss', ip: '104.21.48.1', domain: 'icook.tw', dns: 'https://9.9.9.9/dns-query', path: '/ss', enabled: true, ms: null },
-  { id: 'fi', country: 'Finland', flag: '🇫🇮', proto: 'vless', ip: '162.159.135.42', domain: 'time.is', dns: 'https://dns.google/dns-query', path: '/fi?ed=2048', enabled: true, ms: null }
+const DEFAULT_CLEAN_NODES = [
+  { id: 'de', country: 'Germany', flag: '🇩🇪', proto: 'vless', ip: '104.16.132.229', path: '/vless', enabled: true, ms: null },
+  { id: 'nl', country: 'Netherlands', flag: '🇳🇱', proto: 'vmess', ip: '104.16.133.229', path: '/vmess', enabled: true, ms: null },
+  { id: 'us', country: 'USA', flag: '🇺🇸', proto: 'trojan', ip: '172.67.1.1', path: '/trojan', enabled: true, ms: null },
+  { id: 'sg', country: 'Singapore', flag: '🇸🇬', proto: 'ss', ip: '104.21.48.1', path: '/ss', enabled: true, ms: null },
+  { id: 'fi', country: 'Finland', flag: '🇫🇮', proto: 'vless', ip: '162.159.135.42', path: '/fi', enabled: true, ms: null }
 ];
 
 const PANEL_HTML = `<!DOCTYPE html>
@@ -34,7 +35,7 @@ const PANEL_HTML = `<!DOCTYPE html>
         <input id="passInput" name="password" type="text" autocomplete="off" spellcheck="false" required />
       </div>
       <div id="loginErr" class="err"></div>
-      <button type="submit" style="width:100%">Girmek</button>
+      <button type="submit" class="full">Girmek</button>
     </form>
   </section>
 
@@ -42,10 +43,10 @@ const PANEL_HTML = `<!DOCTYPE html>
     <header class="topbar">
       <div>
         <h2>Arslan SERVERS — VPN Panel</h2>
-        <p>5 ýurt · Clean IP & DNS · JSON & Base64 · Işjeň/Öçük dolandyryş</p>
+        <p>WS · TLS · SNI/Host: ${WORKER_DOMAIN}</p>
       </div>
       <div class="btn-row">
-        <button id="scanAllBtn" class="secondary">Clean IP & ms Barla</button>
+        <button id="scanAllBtn" class="secondary">ms Barla</button>
         <button id="logoutBtn" class="ghost">Çykmak</button>
       </div>
     </header>
@@ -59,15 +60,15 @@ const PANEL_HTML = `<!DOCTYPE html>
 
     <section class="card">
       <div class="create-grid">
-        <div class="field" style="margin:0">
+        <div class="field">
           <label for="nameInput">Ulanyjy ady</label>
           <input id="nameInput" placeholder="Mysal: Arslan" />
         </div>
-        <div class="field" style="margin:0">
+        <div class="field">
           <label for="limitInput">Trafik çägi (GB)</label>
           <input id="limitInput" type="number" min="1" value="100" />
         </div>
-        <div class="field" style="margin:0">
+        <div class="field">
           <label for="planInput">Möhleti</label>
           <select id="planInput">
             <option value="7">1 hepdelik (7 gün)</option>
@@ -80,9 +81,9 @@ const PANEL_HTML = `<!DOCTYPE html>
     </section>
 
     <section class="card">
-      <div class="user-head" style="margin-bottom:10px">
-        <strong>Clean IP & DNS Sanawy (KV)</strong>
-        <button class="ghost sm" onclick="saveCleanNodes()">Sanawy Ýatda Sakla</button>
+      <div class="user-head mb-12">
+        <strong>Clean IP Sanawy (KV)</strong>
+        <button class="ghost sm" onclick="saveCleanNodes()">Ýatda Sakla</button>
       </div>
       <div id="nodesEditor" class="nodes-grid"></div>
     </section>
@@ -92,10 +93,10 @@ const PANEL_HTML = `<!DOCTYPE html>
 
   <div id="qrModal" class="modal hidden" onclick="if(event.target===this)closeQr()">
     <div class="modal-card">
-      <h3 id="qrTitle" style="margin:0">QR Kod</h3>
+      <h3 id="qrTitle">QR Kod</h3>
       <img id="qrImg" alt="QR Code" />
-      <div id="qrText" class="link-box" style="margin-bottom:12px"></div>
-      <button class="secondary" style="width:100%" onclick="closeQr()">Ýap</button>
+      <div id="qrText" class="link-box mb-12"></div>
+      <button class="secondary full" onclick="closeQr()">Ýap</button>
     </div>
   </div>
 
@@ -179,52 +180,56 @@ function b64Utf8(str) {
 }
 
 async function getNodes(env) {
-  if (!env.DB) return DEFAULT_CLEAN_DOMAINS;
+  if (!env.DB) return DEFAULT_CLEAN_NODES;
   const saved = await env.DB.get('cfg:nodes', 'json');
-  return Array.isArray(saved) && saved.length ? saved : DEFAULT_CLEAN_DOMAINS;
+  return Array.isArray(saved) && saved.length ? saved : DEFAULT_CLEAN_NODES;
 }
 
-function buildUserPayload(user, nodes, host) {
+function buildUserPayload(user, nodes) {
   const activeNodes = nodes.filter((n) => n.enabled !== false);
-  const profiles = activeNodes.map((n) => {
+  const servers = activeNodes.map((n) => {
+    const ip = (n.ip || '').trim() || WORKER_DOMAIN;
+    const path = (n.path || '/').trim();
     const tag = encodeURIComponent(`Arslan SERVERS | ${n.flag} ${n.country}${n.ms ? ` (${n.ms}ms)` : ''}`);
-    const sni = n.domain || host;
-    const addr = n.ip || sni;
-    const pathEnc = encodeURIComponent(n.path || '/');
+    const pathEnc = encodeURIComponent(path);
     let uri = '';
+
     if (n.proto === 'vmess') {
       const cfg = {
         v: '2',
         ps: `Arslan SERVERS | ${n.flag} ${n.country}`,
-        add: addr,
+        add: ip,
         port: '443',
         id: user.uuid,
         aid: '0',
         scy: 'auto',
         net: 'ws',
         type: 'none',
-        host: sni,
-        path: n.path || '/vmess',
+        host: WORKER_DOMAIN,
+        path,
         tls: 'tls',
-        sni
+        sni: WORKER_DOMAIN
       };
       uri = 'vmess://' + b64Utf8(JSON.stringify(cfg));
     } else if (n.proto === 'trojan') {
-      uri = `trojan://${user.uuid}@${addr}:443?security=tls&type=ws&sni=${sni}&host=${sni}&fp=chrome&path=${pathEnc}#${tag}`;
+      uri = `trojan://${user.uuid}@${ip}:443?security=tls&type=ws&host=${WORKER_DOMAIN}&sni=${WORKER_DOMAIN}&path=${pathEnc}#${tag}`;
     } else if (n.proto === 'ss') {
-      const auth = b64Utf8(`aes-128-gcm:${user.uuid}`);
-      uri = `ss://${auth}@${addr}:443#${tag}`;
+      uri = `ss://${b64Utf8(`aes-128-gcm:${user.uuid}`)}@${ip}:443#${tag}`;
     } else {
-      uri = `vless://${user.uuid}@${addr}:443?encryption=none&security=tls&type=ws&sni=${sni}&host=${sni}&fp=chrome&path=${pathEnc}#${tag}`;
+      uri = `vless://${user.uuid}@${ip}:443?encryption=none&security=tls&type=ws&host=${WORKER_DOMAIN}&sni=${WORKER_DOMAIN}&path=${pathEnc}#${tag}`;
     }
+
     return {
       id: n.id,
       country: n.country,
       flag: n.flag,
       proto: n.proto,
-      ip: n.ip,
-      domain: sni,
-      dns: n.dns,
+      address: ip,
+      network: 'ws',
+      host: WORKER_DOMAIN,
+      security: 'tls',
+      sni: WORKER_DOMAIN,
+      path,
       ms: n.ms ?? null,
       uri
     };
@@ -232,6 +237,7 @@ function buildUserPayload(user, nodes, host) {
 
   return {
     title: 'Arslan SERVERS',
+    domain: WORKER_DOMAIN,
     user: {
       name: user.name,
       token: user.token,
@@ -241,11 +247,7 @@ function buildUserPayload(user, nodes, host) {
       limit_gb: user.limit_gb,
       expires_at: user.expires_at
     },
-    dns: {
-      doh: activeNodes.map((n) => n.dns).filter(Boolean),
-      fallback: ['1.1.1.1', '8.8.8.8', '9.9.9.9']
-    },
-    servers: profiles
+    servers
   };
 }
 
@@ -253,7 +255,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
-    const secret = env.ADMIN_SECRET || 'arslan-atabayew-panel-secret-v1';
+    const secret = env.ADMIN_SECRET || 'arslan-atabayew-panel-secret-v2';
 
     if (path === '/' && request.method === 'GET') {
       return withSecHeaders(new Response(PANEL_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
@@ -263,7 +265,6 @@ export default {
       return withSecHeaders(await env.ASSETS.fetch(request));
     }
 
-    // Login + 3 synanyşykdan soň 30 sekunt ban
     if (path === '/api/login' && request.method === 'POST') {
       const ip = getClientIp(request);
       const rlKey = `rl:${ip}`;
@@ -308,7 +309,6 @@ export default {
       return withSecHeaders(Response.json({ token }));
     }
 
-    // Subscription (Base64 & JSON)
     const subMatch = path.match(/^\/sub\/([a-zA-Z0-9]+)(?:\/(json))?$/);
     if (subMatch && request.method === 'GET') {
       if (!env.DB) return withSecHeaders(new Response('DB binding missing', { status: 500 }));
@@ -319,10 +319,8 @@ export default {
         return withSecHeaders(new Response('Öçük, möhleti gutardy ýa-da trafik çägi doldy', { status: 403 }));
       }
       const nodes = await getNodes(env);
-      const payload = buildUserPayload(user, nodes, url.hostname);
-      const wantJson = subMatch[2] === 'json' || url.searchParams.get('format') === 'json';
-
-      if (wantJson) {
+      const payload = buildUserPayload(user, nodes);
+      if (subMatch[2] === 'json' || url.searchParams.get('format') === 'json') {
         return withSecHeaders(Response.json(payload));
       }
 
@@ -340,7 +338,6 @@ export default {
       );
     }
 
-    // Protected API
     if (path.startsWith('/api/')) {
       const authHeader = request.headers.get('Authorization') || '';
       const jwt = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
@@ -369,10 +366,8 @@ export default {
           country: String(n.country || 'Node'),
           flag: String(n.flag || '🌐'),
           proto: ['vless', 'vmess', 'trojan', 'ss'].includes(n.proto) ? n.proto : 'vless',
-          ip: String(n.ip || '').trim(),
-          domain: String(n.domain || '').trim(),
-          dns: String(n.dns || 'https://1.1.1.1/dns-query').trim(),
-          path: String(n.path || '/').trim(),
+          ip: String(n.ip || '').trim() || WORKER_DOMAIN,
+          path: String(n.path || '/').trim() || '/',
           enabled: n.enabled !== false,
           ms: typeof n.ms === 'number' ? Math.round(n.ms) : null
         }));
