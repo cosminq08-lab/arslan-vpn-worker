@@ -4,4 +4,4 @@ compatibility_date = "2026-12-01"
 
 [[kv_namespaces]]
 binding = "DB"
-id = "YOUR_KV_NAMESPACE_ID"
+id = "700f6ebdf707405e807f373781d89d4f"
