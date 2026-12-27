@@ -3,6 +3,14 @@ const ADMIN_PASS = 'atabayew';
 const MAX_ATTEMPTS = 3;
 const BAN_SECONDS = 30;
 
+const DEFAULT_CLEAN_DOMAINS = [
+  { id: 'de', country: 'Germany', flag: '🇩🇪', proto: 'vless', ip: '104.16.132.229', domain: 'cdn.cloudflare.net', dns: 'https://1.1.1.1/dns-query', path: '/vless?ed=2048', enabled: true, ms: null },
+  { id: 'nl', country: 'Netherlands', flag: '🇳🇱', proto: 'vmess', ip: '104.16.133.229', domain: 'www.speedtest.net', dns: 'https://1.0.0.1/dns-query', path: '/vmess?ed=2048', enabled: true, ms: null },
+  { id: 'us', country: 'USA', flag: '🇺🇸', proto: 'trojan', ip: '172.67.1.1', domain: 'www.cloudflare.com', dns: 'https://8.8.8.8/dns-query', path: '/trojan?ed=2048', enabled: true, ms: null },
+  { id: 'sg', country: 'Singapore', flag: '🇸🇬', proto: 'ss', ip: '104.21.48.1', domain: 'icook.tw', dns: 'https://9.9.9.9/dns-query', path: '/ss', enabled: true, ms: null },
+  { id: 'fi', country: 'Finland', flag: '🇫🇮', proto: 'vless', ip: '162.159.135.42', domain: 'time.is', dns: 'https://dns.google/dns-query', path: '/fi?ed=2048', enabled: true, ms: null }
+];
+
 const PANEL_HTML = `<!DOCTYPE html>
 <html lang="tk">
 <head>
@@ -34,15 +42,19 @@ const PANEL_HTML = `<!DOCTYPE html>
     <header class="topbar">
       <div>
         <h2>Arslan SERVERS — VPN Panel</h2>
-        <p>5 ýurt · Aýry protokol linkleri · QR kod · Ýerli ms ölçeg</p>
+        <p>5 ýurt · Clean IP & DNS · JSON & Base64 · Işjeň/Öçük dolandyryş</p>
       </div>
-      <button id="logoutBtn" class="ghost">Çykmak</button>
+      <div class="btn-row">
+        <button id="scanAllBtn" class="secondary">Clean IP & ms Barla</button>
+        <button id="logoutBtn" class="ghost">Çykmak</button>
+      </div>
     </header>
 
     <section class="stats">
       <div class="stat"><div class="k">Jemi ulanyjy</div><div id="statUsers" class="v">0</div></div>
       <div class="stat"><div class="k">Işjeň abuna</div><div id="statActive" class="v">0</div></div>
       <div class="stat"><div class="k">Jemi GB çägi</div><div id="statQuota" class="v">0 GB</div></div>
+      <div class="stat"><div class="k">Iň pes ms</div><div id="statBestMs" class="v">--</div></div>
     </section>
 
     <section class="card">
@@ -65,6 +77,14 @@ const PANEL_HTML = `<!DOCTYPE html>
         </div>
         <button onclick="createUser()">Döret</button>
       </div>
+    </section>
+
+    <section class="card">
+      <div class="user-head" style="margin-bottom:10px">
+        <strong>Clean IP & DNS Sanawy (KV)</strong>
+        <button class="ghost sm" onclick="saveCleanNodes()">Sanawy Ýatda Sakla</button>
+      </div>
+      <div id="nodesEditor" class="nodes-grid"></div>
     </section>
 
     <section id="usersGrid" class="users-grid"></section>
@@ -158,6 +178,77 @@ function b64Utf8(str) {
   return btoa(bin);
 }
 
+async function getNodes(env) {
+  if (!env.DB) return DEFAULT_CLEAN_DOMAINS;
+  const saved = await env.DB.get('cfg:nodes', 'json');
+  return Array.isArray(saved) && saved.length ? saved : DEFAULT_CLEAN_DOMAINS;
+}
+
+function buildUserPayload(user, nodes, host) {
+  const activeNodes = nodes.filter((n) => n.enabled !== false);
+  const profiles = activeNodes.map((n) => {
+    const tag = encodeURIComponent(`Arslan SERVERS | ${n.flag} ${n.country}${n.ms ? ` (${n.ms}ms)` : ''}`);
+    const sni = n.domain || host;
+    const addr = n.ip || sni;
+    const pathEnc = encodeURIComponent(n.path || '/');
+    let uri = '';
+    if (n.proto === 'vmess') {
+      const cfg = {
+        v: '2',
+        ps: `Arslan SERVERS | ${n.flag} ${n.country}`,
+        add: addr,
+        port: '443',
+        id: user.uuid,
+        aid: '0',
+        scy: 'auto',
+        net: 'ws',
+        type: 'none',
+        host: sni,
+        path: n.path || '/vmess',
+        tls: 'tls',
+        sni
+      };
+      uri = 'vmess://' + b64Utf8(JSON.stringify(cfg));
+    } else if (n.proto === 'trojan') {
+      uri = `trojan://${user.uuid}@${addr}:443?security=tls&type=ws&sni=${sni}&host=${sni}&fp=chrome&path=${pathEnc}#${tag}`;
+    } else if (n.proto === 'ss') {
+      const auth = b64Utf8(`aes-128-gcm:${user.uuid}`);
+      uri = `ss://${auth}@${addr}:443#${tag}`;
+    } else {
+      uri = `vless://${user.uuid}@${addr}:443?encryption=none&security=tls&type=ws&sni=${sni}&host=${sni}&fp=chrome&path=${pathEnc}#${tag}`;
+    }
+    return {
+      id: n.id,
+      country: n.country,
+      flag: n.flag,
+      proto: n.proto,
+      ip: n.ip,
+      domain: sni,
+      dns: n.dns,
+      ms: n.ms ?? null,
+      uri
+    };
+  });
+
+  return {
+    title: 'Arslan SERVERS',
+    user: {
+      name: user.name,
+      token: user.token,
+      uuid: user.uuid,
+      active: Boolean(user.active),
+      used_gb: user.used_gb,
+      limit_gb: user.limit_gb,
+      expires_at: user.expires_at
+    },
+    dns: {
+      doh: activeNodes.map((n) => n.dns).filter(Boolean),
+      fallback: ['1.1.1.1', '8.8.8.8', '9.9.9.9']
+    },
+    servers: profiles
+  };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -165,14 +256,11 @@ export default {
     const secret = env.ADMIN_SECRET || 'arslan-atabayew-panel-secret-v1';
 
     if (path === '/' && request.method === 'GET') {
-      return withSecHeaders(
-        new Response(PANEL_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
-      );
+      return withSecHeaders(new Response(PANEL_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
     }
 
     if (env.ASSETS && (path === '/style.css' || path === '/app.js')) {
-      const assetRes = await env.ASSETS.fetch(request);
-      return withSecHeaders(assetRes);
+      return withSecHeaders(await env.ASSETS.fetch(request));
     }
 
     // Login + 3 synanyşykdan soň 30 sekunt ban
@@ -193,19 +281,14 @@ export default {
       }
 
       const body = await request.json().catch(() => ({}));
-      const validUser = constantTimeEqual(body.username, ADMIN_USER);
-      const validPass = constantTimeEqual(body.password, ADMIN_PASS);
-
-      if (!validUser || !validPass) {
+      if (!constantTimeEqual(body.username, ADMIN_USER) || !constantTimeEqual(body.password, ADMIN_PASS)) {
         const fails = (state && now < (state.window_until || 0) ? state.fails : 0) + 1;
         const nextState = {
           fails,
           window_until: now + BAN_SECONDS,
           banned_until: fails > MAX_ATTEMPTS ? now + BAN_SECONDS : 0
         };
-        if (env.DB) {
-          await env.DB.put(rlKey, JSON.stringify(nextState), { expirationTtl: BAN_SECONDS + 10 });
-        }
+        if (env.DB) await env.DB.put(rlKey, JSON.stringify(nextState), { expirationTtl: BAN_SECONDS + 10 });
 
         if (nextState.banned_until) {
           return withSecHeaders(
@@ -215,13 +298,8 @@ export default {
             )
           );
         }
-
-        const leftTries = MAX_ATTEMPTS - fails + 1;
         return withSecHeaders(
-          Response.json(
-            { error: `Username ýa-da password nädogry. Galan synanyşyk: ${leftTries}` },
-            { status: 401 }
-          )
+          Response.json({ error: `Username ýa-da password nädogry. Galan synanyşyk: ${MAX_ATTEMPTS - fails + 1}` }, { status: 401 })
         );
       }
 
@@ -230,29 +308,25 @@ export default {
       return withSecHeaders(Response.json({ token }));
     }
 
-    // Subscription endpoint
-    const subMatch = path.match(/^\/sub\/([a-zA-Z0-9]+)$/);
+    // Subscription (Base64 & JSON)
+    const subMatch = path.match(/^\/sub\/([a-zA-Z0-9]+)(?:\/(json))?$/);
     if (subMatch && request.method === 'GET') {
       if (!env.DB) return withSecHeaders(new Response('DB binding missing', { status: 500 }));
       const user = await env.DB.get(`u:${subMatch[1]}`, 'json');
       if (!user) return withSecHeaders(new Response('Not found', { status: 404 }));
       const now = Math.floor(Date.now() / 1000);
       if (!user.active || now > user.expires_at || user.used_gb >= user.limit_gb) {
-        return withSecHeaders(new Response('Möhleti gutardy ýa-da trafik çägi doldy', { status: 403 }));
+        return withSecHeaders(new Response('Öçük, möhleti gutardy ýa-da trafik çägi doldy', { status: 403 }));
       }
-      const host = url.hostname;
-      const vmess = b64Utf8(JSON.stringify({
-        v: '2', ps: `Arslan SERVERS | NL (${user.name})`, add: '104.16.133.229', port: '443',
-        id: user.uuid, aid: '0', scy: 'auto', net: 'ws', type: 'none', host, path: '/vmess', tls: 'tls', sni: host
-      }));
-      const ss = b64Utf8(`aes-128-gcm:${user.uuid}`);
-      const links = [
-        `vless://${user.uuid}@104.16.132.229:443?encryption=none&security=tls&type=ws&sni=${host}&host=${host}&fp=chrome&path=%2Fvless#Arslan%20SERVERS%20%7C%20DE%20(${encodeURIComponent(user.name)})`,
-        `vmess://${vmess}`,
-        `trojan://${user.uuid}@172.67.1.1:443?security=tls&type=ws&sni=${host}&host=${host}&fp=chrome&path=%2Ftrojan#Arslan%20SERVERS%20%7C%20US%20(${encodeURIComponent(user.name)})`,
-        `ss://${ss}@104.21.48.1:443#Arslan%20SERVERS%20%7C%20SG%20(${encodeURIComponent(user.name)})`,
-        `vless://${user.uuid}@162.159.135.42:443?encryption=none&security=tls&type=ws&sni=${host}&host=${host}&fp=chrome&path=%2Ffi#Arslan%20SERVERS%20%7C%20FI%20(${encodeURIComponent(user.name)})`
-      ].join('\n');
+      const nodes = await getNodes(env);
+      const payload = buildUserPayload(user, nodes, url.hostname);
+      const wantJson = subMatch[2] === 'json' || url.searchParams.get('format') === 'json';
+
+      if (wantJson) {
+        return withSecHeaders(Response.json(payload));
+      }
+
+      const links = payload.servers.map((s) => s.uri).join('\n');
       const download = Math.round(Number(user.used_gb || 0) * 1024 ** 3);
       const total = Math.round(Number(user.limit_gb || 0) * 1024 ** 3);
       return withSecHeaders(
@@ -266,7 +340,7 @@ export default {
       );
     }
 
-    // Protected API routes
+    // Protected API
     if (path.startsWith('/api/')) {
       const authHeader = request.headers.get('Authorization') || '';
       const jwt = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
@@ -275,7 +349,7 @@ export default {
       }
       if (!env.DB) return withSecHeaders(Response.json({ error: 'DB binding missing' }, { status: 500 }));
 
-      if (path === '/api/users' && request.method === 'GET') {
+      if (path === '/api/bootstrap' && request.method === 'GET') {
         const list = await env.DB.list({ prefix: 'u:' });
         const users = [];
         for (const k of list.keys) {
@@ -283,7 +357,27 @@ export default {
           if (val) users.push(val);
         }
         users.sort((a, b) => b.created_at - a.created_at);
-        return withSecHeaders(Response.json(users));
+        const nodes = await getNodes(env);
+        return withSecHeaders(Response.json({ users, nodes }));
+      }
+
+      if (path === '/api/nodes' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        if (!Array.isArray(body.nodes)) return withSecHeaders(Response.json({ error: 'Invalid nodes' }, { status: 400 }));
+        const clean = body.nodes.slice(0, 10).map((n, i) => ({
+          id: String(n.id || `n${i}`),
+          country: String(n.country || 'Node'),
+          flag: String(n.flag || '🌐'),
+          proto: ['vless', 'vmess', 'trojan', 'ss'].includes(n.proto) ? n.proto : 'vless',
+          ip: String(n.ip || '').trim(),
+          domain: String(n.domain || '').trim(),
+          dns: String(n.dns || 'https://1.1.1.1/dns-query').trim(),
+          path: String(n.path || '/').trim(),
+          enabled: n.enabled !== false,
+          ms: typeof n.ms === 'number' ? Math.round(n.ms) : null
+        }));
+        await env.DB.put('cfg:nodes', JSON.stringify(clean));
+        return withSecHeaders(Response.json({ ok: true, nodes: clean }));
       }
 
       if (path === '/api/users' && request.method === 'POST') {
@@ -315,12 +409,13 @@ export default {
         return withSecHeaders(Response.json(user));
       }
 
-      const togMatch = path.match(/^\/api\/users\/([a-zA-Z0-9]+)\/toggle$/);
-      if (togMatch && request.method === 'POST') {
-        const key = `u:${togMatch[1]}`;
+      const setStateMatch = path.match(/^\/api\/users\/([a-zA-Z0-9]+)\/state$/);
+      if (setStateMatch && request.method === 'POST') {
+        const key = `u:${setStateMatch[1]}`;
         const user = await env.DB.get(key, 'json');
         if (!user) return withSecHeaders(Response.json({ error: 'Not found' }, { status: 404 }));
-        user.active = !user.active;
+        const body = await request.json().catch(() => ({}));
+        user.active = typeof body.active === 'boolean' ? body.active : !user.active;
         await env.DB.put(key, JSON.stringify(user));
         return withSecHeaders(Response.json(user));
       }
