@@ -1,0 +1,73 @@
+name: Scan Cloudflare Clean IP
+
+on:
+  schedule:
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Clone scanner for reference
+        run: git clone --depth 1 https://github.com/bia-pain-bache/Cloudflare-Clean-IP-Scanner scanner
+
+      - name: Scan and push cfg:nodes to Cloudflare KV
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
+        run: |
+          python3 - <<'PY'
+import json, os, socket, time, urllib.request
+
+candidates = [
+    ("de", "Germany", "🇩🇪", "vless", "/vless", "104.16.132.229"),
+    ("nl", "Netherlands", "🇳🇱", "vmess", "/vmess", "104.16.133.229"),
+    ("us", "USA", "🇺🇸", "trojan", "/trojan", "172.67.1.1"),
+    ("sg", "Singapore", "🇸🇬", "ss", "/ss", "104.21.48.1"),
+    ("fi", "Finland", "🇫🇮", "vless", "/fi", "162.159.135.42"),
+]
+
+nodes = []
+for node_id, country, flag, proto, path, ip in candidates:
+    t0 = time.perf_counter()
+    ms = None
+    try:
+        with socket.create_connection((ip, 443), timeout=2.0):
+            ms = round((time.perf_counter() - t0) * 1000)
+    except OSError:
+        ms = None
+    nodes.append({
+        "id": node_id,
+        "country": country,
+        "flag": flag,
+        "proto": proto,
+        "ip": ip,
+        "path": path,
+        "enabled": True,
+        "ms": ms
+    })
+
+payload = json.dumps(nodes, ensure_ascii=False).encode("utf-8")
+url = (
+    f"https://api.cloudflare.com/client/v4/accounts/"
+    f"{os.environ['CF_ACCOUNT_ID']}/storage/kv/namespaces/"
+    f"{os.environ['CF_KV_NAMESPACE_ID']}/values/cfg:nodes"
+)
+req = urllib.request.Request(url, data=payload, method="PUT")
+req.add_header("Authorization", f"Bearer {os.environ['CF_API_TOKEN']}")
+req.add_header("Content-Type", "application/json")
+
+with urllib.request.urlopen(req, timeout=20) as resp:
+    body = resp.read().decode("utf-8", errors="replace")
+    print("KV PUT status:", resp.status)
+    print("KV PUT response:", body[:300])
+PY
